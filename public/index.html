@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<title>Quiz App</title>
+	<style>
+		body { font-family: system-ui, Arial, sans-serif; margin: 20px; }
+		.container { max-width: 900px; margin: 0 auto; }
+		.card { border: 1px solid #ddd; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+		button { cursor: pointer; }
+		.options { margin-top: 8px; }
+		.option { display: block; margin: 6px 0; }
+		.hidden { display: none; }
+		.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+		#timer { font-weight: bold; color: #b00020; }
+		/* Confetti */
+		.confetti { position: fixed; top: -16px; width: 8px; height: 14px; opacity: .9; pointer-events: none; will-change: transform; }
+		@keyframes confetti-fall {
+			0% { transform: translate3d(var(--x, 0), -10vh, 0) rotate(0deg); }
+			100% { transform: translate3d(var(--x, 0), 110vh, 0) rotate(720deg); }
+		}
+		/* Rocket */
+		.rocket { position: fixed; left: 50%; bottom: -80px; width: 18px; height: 56px; background: linear-gradient(#e53935, #b71c1c); border-radius: 10px 10px 2px 2px; transform: translateX(-50%); animation: rocket-fly 2.2s ease-out forwards; box-shadow: 0 0 8px rgba(255,0,0,.6); }
+		.rocket:after { content: ""; position: absolute; bottom: -14px; left: 50%; transform: translateX(-50%); width: 8px; height: 14px; background: radial-gradient(circle at 50% 0%, #ffea00, #ff6d00); border-radius: 50% 50% 50% 50%; filter: blur(1px); animation: flame .12s infinite alternate; }
+		@keyframes flame { from { height: 10px; } to { height: 16px; } }
+		@keyframes rocket-fly { 0% { bottom: -80px; } 100% { bottom: 110vh; } }
+	</style>
+</head>
+<body>
+	<div class="container">
+		<h1>Quiz Game</h1>
+
+		<div class="card" id="welcome">
+			<h3>Enter your name to start</h3>
+			<div class="row">
+				<input id="playerName" placeholder="Your name" />
+				<button id="startBtn">Start</button>
+			</div>
+			<div id="info" style="margin-top:8px;color:#555;"></div>
+		</div>
+
+		<div id="playArea" class="card hidden" data-player="">
+			<h3 id="quizTitlePlay"></h3>
+			<div style="margin-bottom:8px;">Time left: <span id="timer">10:00</span></div>
+			<div id="questions"></div>
+			<button id="submitBtn">Submit Answers</button>
+			<div id="score" style="margin-top:10px;font-weight:bold;"></div>
+			<div id="feedback" style="margin-top:6px;color:#444;"></div>
+		</div>
+	</div>
+
+	<script>
+	const apiBase = '/api/quizzes';
+	let currentQuiz = null;
+	let currentQuestions = [];
+	let timerId = null;
+	let deadlineTs = 0;
+
+	function fmtTime(ms) {
+		const total = Math.max(0, Math.floor(ms / 1000));
+		const m = String(Math.floor(total / 60)).padStart(2, '0');
+		const s = String(total % 60).padStart(2, '0');
+		return `${m}:${s}`;
+	}
+
+	function startTimer(minutes = 10) {
+		deadlineTs = Date.now() + minutes * 60 * 1000;
+		const timerEl = document.getElementById('timer');
+		if (timerId) clearInterval(timerId);
+		timerId = setInterval(() => {
+			const remaining = deadlineTs - Date.now();
+			timerEl.textContent = fmtTime(remaining);
+			if (remaining <= 0) {
+				clearInterval(timerId);
+				submitAnswers(true);
+			}
+		}, 250);
+	}
+
+	async function loadFirstQuiz() {
+		const res = await fetch(apiBase, { cache: 'no-store' });
+		const quizzes = await res.json();
+		if (!Array.isArray(quizzes) || quizzes.length === 0) {
+			throw new Error('No quizzes available. Please seed the database.');
+		}
+		return quizzes[0];
+	}
+
+	async function showTotalAndPrepare(quiz) {
+		const res = await fetch(`${apiBase}/${quiz.id}/questions`, { cache: 'no-store' });
+		const questions = await res.json();
+		const info = document.getElementById('info');
+		info.textContent = `Selected quiz: ${quiz.title}. Total questions: ${questions.length}. Click Start to begin.`;
+		currentQuiz = quiz;
+		currentQuestions = questions;
+	}
+
+	document.getElementById('startBtn').onclick = async () => {
+		const nameInput = document.getElementById('playerName');
+		const playerName = nameInput.value.trim();
+		if (!playerName) return alert('Please enter your name');
+		try {
+			const quiz = await loadFirstQuiz();
+			await showTotalAndPrepare(quiz);
+			const playArea = document.getElementById('playArea');
+			playArea.setAttribute('data-player', playerName);
+			renderQuiz(playerName);
+			startTimer(10);
+		} catch (e) {
+			alert(e.message || 'Failed to load quiz');
+		}
+	};
+
+	function renderQuiz(playerName) {
+		document.getElementById('welcome').classList.add('hidden');
+		const titleEl = document.getElementById('quizTitlePlay');
+		titleEl.textContent = `${currentQuiz.title} — Player: ${playerName}`;
+		document.getElementById('playArea').classList.remove('hidden');
+
+		const qWrap = document.getElementById('questions');
+		qWrap.innerHTML = '';
+		currentQuestions.forEach((q, idx) => {
+			const div = document.createElement('div');
+			div.className = 'card';
+			const label = document.createElement('div');
+			label.textContent = `${idx + 1}. ${q.text}`;
+			div.appendChild(label);
+			const opts = document.createElement('div');
+			opts.className = 'options';
+			if (q.type === 'single') {
+				q.options.forEach(o => {
+					const l = document.createElement('label');
+					l.className = 'option';
+					const input = document.createElement('input');
+					input.type = 'radio';
+					input.name = `q_${q.id}`;
+					input.value = o.id;
+					l.appendChild(input);
+					l.appendChild(document.createTextNode(' ' + o.text));
+					opts.appendChild(l);
+				});
+			} else if (q.type === 'multiple') {
+				q.options.forEach(o => {
+					const l = document.createElement('label');
+					l.className = 'option';
+					const input = document.createElement('input');
+					input.type = 'checkbox';
+					input.name = `q_${q.id}`;
+					input.value = o.id;
+					l.appendChild(input);
+					l.appendChild(document.createTextNode(' ' + o.text));
+					opts.appendChild(l);
+				});
+			} else if (q.type === 'text') {
+				const ta = document.createElement('textarea');
+				ta.rows = 3;
+				ta.placeholder = `Max ${q.maxWords || 300} words`;
+				ta.name = `q_${q.id}`;
+				opts.appendChild(ta);
+			}
+			div.appendChild(opts);
+			qWrap.appendChild(div);
+		});
+
+		document.getElementById('submitBtn').onclick = () => submitAnswers(false);
+	}
+
+	function feedbackMessage(score, total) {
+		const pct = total > 0 ? (score / total) * 100 : 0;
+		if (pct >= 80) return 'Excellent! 🎉';
+		if (pct >= 60) return 'Great job!';
+		if (pct >= 40) return 'Good effort – keep practicing!';
+		return 'Keep learning – you can do it!';
+	}
+
+	function launchConfetti(pieces = 120) {
+		const colors = ['#e91e63', '#9c27b0', '#3f51b5', '#2196f3', '#03a9f4', '#00bcd4', '#4caf50', '#8bc34a', '#ffc107', '#ff9800', '#ff5722'];
+		const body = document.body;
+		for (let i = 0; i < pieces; i++) {
+			const el = document.createElement('div');
+			el.className = 'confetti';
+			const color = colors[(Math.random() * colors.length) | 0];
+			const x = (Math.random() * 100 - 50).toFixed(2) + 'vw';
+			el.style.setProperty('--x', x);
+			el.style.left = (Math.random() * 100) + 'vw';
+			el.style.background = color;
+			el.style.animation = `confetti-fall ${2 + Math.random() * 2.5}s linear forwards`;
+			el.style.transform = `translate3d(0, 0, 0)`;
+			body.appendChild(el);
+			setTimeout(() => el.remove(), 5000);
+		}
+	}
+
+	function launchRocket(times = 1) {
+		for (let i = 0; i < times; i++) {
+			const r = document.createElement('div');
+			r.className = 'rocket';
+			r.style.left = (20 + Math.random() * 60) + '%';
+			document.body.appendChild(r);
+			setTimeout(() => r.remove(), 2500);
+		}
+	}
+
+	async function submitAnswers(auto = false) {
+		if (timerId) { clearInterval(timerId); timerId = null; }
+		const playArea = document.getElementById('playArea');
+		const playerName = playArea.getAttribute('data-player') || '';
+		const answers = currentQuestions.map(q => {
+			if (q.type === 'single') {
+				const sel = document.querySelector(`input[name="q_${q.id}"]:checked`);
+				return { questionId: q.id, selectedOptionIds: sel ? [sel.value] : [] };
+			}
+			if (q.type === 'multiple') {
+				const sels = Array.from(document.querySelectorAll(`input[name="q_${q.id}"]:checked`));
+				return { questionId: q.id, selectedOptionIds: sels.map(i => i.value) };
+			}
+			const ta = document.querySelector(`textarea[name="q_${q.id}"]`);
+			return { questionId: q.id, textAnswer: ta ? ta.value : '' };
+		});
+		const res = await fetch(`${apiBase}/${currentQuiz.id}/submit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ playerName, answers }) });
+		const data = await res.json();
+		const shownName = data.playerName || playerName;
+		document.getElementById('score').textContent = `${shownName ? shownName + ' — ' : ''}Score: ${data.score} / ${data.total}${auto ? ' (time up)' : ''}`;
+		document.getElementById('feedback').textContent = feedbackMessage(data.score, data.total);
+
+		// Effects by thresholds
+		if (data.score >= 20) {
+			launchConfetti(160);
+			launchRocket(2);
+		} else if (data.score >= 15) {
+			launchRocket(1);
+			document.getElementById('feedback').textContent = `You ${data.score} marks welldone! 🚀`;
+		} else if (data.score >= 10) {
+			launchConfetti(120);
+		}
+	}
+	</script>
+</body>
+</html>
